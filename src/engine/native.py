@@ -124,6 +124,7 @@ def draft_profile():
          "-md",str(draft),"--spec-type","draft-dspark","--spec-draft-n-max","2"])
 if draft.is_file():
     profiles["DSpark"]=draft_profile()
+settings = Settings(SETTINGS_FILE)
 custom_file = STATE_DIR / "desktop-custom.txt"
 custom_model, custom_options = None, []
 def is_custom(name):
@@ -140,7 +141,7 @@ def custom_profile(path):
     global custom_model, custom_options
     info = gguf.read(p)
     runtimes = [name for name,exe in (("stream",stream),("edit",edit_server)) if exe.is_file()]
-    rows = planner.options(info, pc, runtimes)
+    rows = planner.options(info, pc, runtimes, settings.get()["context_override"])
     drop_custom()
     custom_model, custom_options = info, rows
     for row in rows:
@@ -278,7 +279,6 @@ class Field:
         emit({"type": "field", "frame": frame})
 
 
-settings = Settings(SETTINGS_FILE)
 sessions = SessionStore(SESSIONS_DB)
 notes = WorkspaceNotes(NOTES_DIR, settings)
 mem = StructuredMemoryStore()
@@ -450,6 +450,8 @@ def launch_model(candidate=None, fitted=False):
         saved = saved_tune()
         mode = "Reference" if analysis else candidate or (saved["winner"] if saved.get("apply") else "Reference")
         placement = []
+        if fitted and is_custom(active):
+            extra = planner.without(extra,"-ctk","-ctv")
         if gpu is not None:
             target = planner.Machine(pc.threads,pc.ram) if fitted else pc
             placement, extra = planner.preset(target,cpu,gpu,extra)
@@ -505,7 +507,7 @@ def launch_model(candidate=None, fitted=False):
                     # State files only load into the same weights, runtime and cache layout.
                     layout = [args[args.index(flag)+1] for flag in ("-ctk","-ctv","-fa") if flag in args]
                     prompts.attach(decoder.count_identity,binary.parent.name,layout,
-                                   token_bytes=custom_model.kv_bytes if is_custom(active) else 0)
+                                   size=custom_model.cache_bytes if is_custom(active) else None)
                 decoder.profile = active
                 decoder.prism=analysis
                 decoder.deferred=deferred
@@ -527,9 +529,10 @@ def launch_model(candidate=None, fitted=False):
     except Exception:
         if not ready:
             unload()
-            # A measured placement can fail when other apps hold GPU memory. Fit once instead.
-            if (machine and not fitted and not stop.is_set() and not tuning.is_set() and
-                    capture not in ("Live","Microscope") and profiles[active][4] is not None and pc.reference):
+            # A measured placement can fail when other apps hold GPU memory, and some models
+            # cannot use compact context memory. Retry once without either.
+            retry = "-ctk" in profiles[active][5] if is_custom(active) else profiles[active][4] is not None and pc.reference
+            if machine and retry and not fitted and not stop.is_set() and not tuning.is_set() and capture not in ("Live","Microscope"):
                 return launch_model(candidate,fitted=True)
         raise
 
@@ -642,6 +645,7 @@ def monitor():
             ready = False
             fault = "Decoder stopped. Select a model to reload."
             status()
+        prompts.idle()
         if not generating.is_set() or not settings.get()["pause_visualization_while_generating"]:
             field.pulse(str(time.monotonic_ns()), .25)
 
@@ -975,8 +979,17 @@ def command(req):
     elif op == "settings":
         if in_turn.is_set() and any(k in req["values"] for k in ("workspace","tools_mode","tool_groups")):
             raise ValueError("Wait for the current turn before changing permissions.")
-        previous=settings.get()["workspace"]
+        previous,size=(settings.get()[key] for key in ("workspace","context_override"))
+        resized=req["values"].get("context_override",size)!=size and bool(custom_options)
+        if resized and (in_turn.is_set() or loading.is_set() or generating.is_set()):
+            raise ValueError("Wait for the current work to finish before changing the context size.")
         settings.update(req["values"])
+        if resized:
+            custom_profile(custom_model.path)
+            if active not in profiles:
+                active=planner.recommended(custom_options)
+            if is_custom(active) and capture not in ("Live","Microscope"):
+                startup()
         if not settings.get()["save_prompts"]:
             prompts.clear()
         if settings.get()["workspace"]!=previous:

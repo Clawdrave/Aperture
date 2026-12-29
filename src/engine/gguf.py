@@ -10,6 +10,9 @@ EXPERTS = re.compile(r"^blk\.(\d+)\.ffn_\w*_(?:ch)?exps\.weight$")
 # Keys of architectures whose state cannot be rolled back token by token.
 PARTIAL_STATE = (".attention.sliding_window", ".ssm.", ".shortconv.", ".rwkv", ".wkv", ".full_attention_interval",
                  ".attention.recurrent_layers", ".linear_attention")
+# Every nth layer sees the whole context in architectures whose files may leave the pattern out.
+FULL_EVERY = {"gemma2": 2, "gemma3": 6, "gemma3n": 5, "gpt-oss": 2, "cohere2": 4, "olmo2": 4}
+BATCH = 512                     # llama.cpp keeps one batch beyond the window
 
 
 @dataclass(frozen=True)
@@ -25,7 +28,9 @@ class Model:
     experts_used: int
     expert_layers: int
     expert_bytes: int       # all expert weights
-    kv_bytes: int           # upper bound per token with 16-bit keys and values
+    kv_bytes: int           # per token in layers that see the whole context, 16-bit keys and values
+    window_bytes: int       # per token in layers that only see a recent window
+    window: int             # tokens in that window
     partial_state: bool     # rollback needs checkpoints
 
     @property
@@ -33,6 +38,10 @@ class Model:
         """Bytes of a single expert in one layer."""
         count = self.experts * self.expert_layers
         return self.expert_bytes // count if count else 0
+
+    def cache_bytes(self, tokens):
+        """Upper bound of the decoder's memory for this many tokens."""
+        return tokens * self.kv_bytes + min(tokens, self.window + BATCH) * self.window_bytes
 
 
 class Reader:
@@ -120,6 +129,14 @@ def largest(value):
     return max(value, default=0) if isinstance(value, (list, range)) else value or 0
 
 
+def window_layers(arch, pattern, layers):
+    """Which layers only see a recent window. Unknown layouts count as seeing everything."""
+    if isinstance(pattern, list) and len(pattern) >= layers:
+        return [bool(short) for short in pattern[:layers]]
+    every = pattern if type(pattern) is int else FULL_EVERY.get(arch, 0)
+    return [every > 0 and i % every != every - 1 for i in range(layers)]
+
+
 def read(path):
     path = Path(path)
     files = shards(path)
@@ -138,11 +155,17 @@ def read(path):
         raise ValueError("This GGUF does not describe a language model.")
     heads = int(largest(field("attention.head_count")))
     width = int(largest(field("embedding_length")))
+    window = int(largest(field("attention.sliding_window")))
     per_head = width // heads if heads else 0
     key = int(field("attention.key_length", per_head) or 0)
     value = int(field("attention.value_length", per_head) or 0)
     kv_heads = field("attention.head_count_kv", heads)
-    kv_heads = sum(kv_heads) if isinstance(kv_heads, list) else kv_heads * layers
+    kv_heads = kv_heads if isinstance(kv_heads, list) else [kv_heads] * layers
+    windowed = window_layers(arch, field("attention.sliding_window_pattern", None), layers) if window else [False] * layers
+    start, end, loops = (int(field(f"loop.{name}") or 0) for name in ("start", "end", "count"))
+    repeats = [max(1, loops) if start <= i < end else 1 for i in range(len(kv_heads))]  # looped layers keep one cache per pass
+    full_heads, window_heads = (sum(count * repeat for count, repeat, short in zip(kv_heads, repeats, windowed) if short == kind)
+                                for kind in (False, True))
     groups = {name: EXPERTS.match(name) for name in sizes}
     groups = {name: int(match[1]) for name, match in groups.items() if match}
     vocab = meta.get("tokenizer.ggml.tokens")
@@ -153,6 +176,6 @@ def read(path):
         context=int(largest(field("context_length"))), vocab=len(vocab), heads=heads,
         experts=int(largest(field("expert_count"))), experts_used=int(largest(field("expert_used_count"))),
         expert_layers=len(set(groups.values())), expert_bytes=sum(sizes[name] for name in groups),
-        kv_bytes=int(2 * kv_heads * (key + value)),
+        kv_bytes=int(2 * full_heads * (key + value)), window_bytes=int(2 * window_heads * (key + value)), window=window,
         partial_state=any(name.startswith(arch + part) and bool(value) for name, value in meta.items()
                           for part in PARTIAL_STATE) or any(".ssm_" in name for name in sizes))

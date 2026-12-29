@@ -15,9 +15,11 @@ import os
 import re
 import shutil
 import subprocess
-import sys
+import threading
 import uuid
 from pathlib import Path
+import shell
+from shell import check_command
 from typing import Any, Dict, List, Optional, Tuple
 
 READ_FILE_CHARS = 3000       # raised for larger contexts by the turn engine
@@ -53,7 +55,8 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
     "list_dir": _fn("list_dir", "List a folder in the workspace ('.' for the root).", {"path": _S}, []),
     "search_files": _fn("search_files", "Find text (case-insensitive) in workspace files. Returns path:line matches.",
                         {"text": _S, "path": _S}, ["text"]),
-    "write_file": _fn("write_file", "Create or overwrite a text file in the workspace.",
+    "write_file": _fn("write_file", "Create or overwrite a text file in the workspace. Read all of an existing file "
+                      "before overwriting it, or use edit_file to change part of it.",
                       {"path": _S, "content": _S}, ["path", "content"]),
     "edit_file": _fn("edit_file", "Replace old_text with new_text in a workspace file. old_text must match exactly once.",
                      {"path": _S, "old_text": _S, "new_text": _S}, ["path", "old_text", "new_text"]),
@@ -63,45 +66,15 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                      {"path": _S, "name": _S}, ["path"]),
     "git_status": _fn("git_status", "Show git branch and changed files in the workspace.", {}, []),
     "git_diff": _fn("git_diff", "Show uncommitted git changes, optionally for one path.", {"path": _S}, []),
-    "run_shell": _fn("run_shell", "Run a PowerShell (Windows) or bash command in the workspace. The user must approve it.",
-                     {"command": _S}, ["command"]),
+    "run_shell": _fn("run_shell", "Run a PowerShell (Windows) or bash command in the workspace. The user must approve it. "
+                     "It stops after timeout_seconds (default 120, at most 1800).",
+                     {"command": _S, "timeout_seconds": _I}, ["command"]),
     "save_note": _fn("save_note", "Save a short lasting note. target 'user' for facts about the user, 'memory' for "
                      "everything else. action 'add' or 'remove'.",
                      {"target": {"type": "string", "enum": ["memory", "user"]},
                       "action": {"type": "string", "enum": ["add", "remove"]}, "text": _S}, ["target", "text"]),
     "search_memory": _fn("search_memory", "Search saved memories and past conversations.", {"query": _S}, ["query"]),
 }
-
-# Always refused, even if the user approves (destroys disks, systems or whole drives).
-HARDLINE = [
-    (r"\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)[a-z]*\s+(/|~|\*|[a-z]:[\\/]?)(\s|$)", "recursive delete of a root or home folder"),
-    (r"\bformat-volume\b|\bclear-disk\b|\binitialize-disk\b|\bdiskpart\b", "disk formatting"),
-    (r"\bformat(\.com)?\s+[a-z]:", "drive format"),
-    (r"\bmkfs(\.\w+)?\b|\bdd\s+if=.*\bof=/dev/", "raw disk write"),
-    (r"remove-item\b[^|;]*-recurse[^|;]*\s['\"]?[a-z]:[\\/]?['\"]?(\s|$)", "recursive delete of a drive root"),
-    (r"\b(rd|rmdir)\s+/s\b[^|;]*\s[a-z]:[\\/]?(\s|$)", "recursive delete of a drive root"),
-    (r"\bbcdedit\b|\bvssadmin\s+delete\b|\bcipher\s+/w\b|\breg\s+delete\s+hklm\b", "system configuration damage"),
-    (r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", "fork bomb"),
-    (r"\b(stop-computer|restart-computer)\b|\bshutdown(\.exe)?\s+/[srp]\b", "shutdown or restart"),
-]
-# Allowed only with approval, but highlighted as risky in the approval card.
-RISKY = [
-    (r"remove-item\b.*-recurse|\brm\s+-[a-z]*r|\bdel\s+/s|\brd\s+/s|\brmdir\s+/s", "deletes files recursively"),
-    (r"\b(iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b", "downloads from or sends to the network"),
-    (r"\biex\b|invoke-expression|\|\s*(sh|bash|pwsh|powershell)\b", "runs code it builds or downloads"),
-    (r"set-executionpolicy|\breg\s+add\b|set-itemproperty\s+.*hk", "changes system settings"),
-    (r"git\s+push\b.*(-f\b|--force)|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f", "discards git history or changes"),
-    (r"\bstart-process\b.*-verb\s+runas|\bsudo\b", "asks for administrator rights"),
-]
-
-
-def check_command(command: str) -> Tuple[Optional[str], List[str]]:
-    low = command.lower()
-    for pattern, why in HARDLINE:
-        if re.search(pattern, low):
-            return why, []
-    return None, sorted({why for pattern, why in RISKY if re.search(pattern, low)})
-
 
 def _cap(text: str, limit: int = TOOL_RESULT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n… [{len(text) - limit} more characters cut]"
@@ -139,10 +112,45 @@ class ToolRunner:
         self.journal_key=None
         self.edit_turn=None
         self.read_chars = READ_FILE_CHARS
+        self.cancelled = threading.Event()
+        self.reads = {}      # path -> (digest, lines the model has seen) in the current chat
+        self.reads_chat = None
+        self.reads_lock = threading.Lock()
         self.downloads_dir = downloads_dir
         self.settings = settings
         self.notes = notes
         self.memory_search = memory_search  # callable(query) -> list of dicts
+
+    def begin_turn(self, sid, turn_id):
+        self.edit_turn = (sid, turn_id)
+        self.cancelled.clear()
+        if sid != self.reads_chat:
+            self.forget_reads()
+            self.reads_chat = sid
+
+    def forget_reads(self):
+        """The model no longer has earlier file contents in front of it."""
+        with self.reads_lock:
+            self.reads.clear()
+
+    def saw(self, path, raw, lines):
+        digest = hashlib.sha256(raw).digest()
+        with self.reads_lock:
+            known = self.reads.get(path)
+            self.reads[path] = (digest, (known[1] if known and known[0] == digest else set()) | set(lines))
+
+    def unread(self, path, raw):
+        """Lines of the current file that the model has not been shown."""
+        digest = hashlib.sha256(raw).digest()
+        with self.reads_lock:
+            known = self.reads.get(path)
+            seen = known[1] if known and known[0] == digest else set()
+        return len(set(range(1, len(raw.decode("utf-8", "replace").splitlines()) + 1)) - seen)
+
+    def require_read(self, name, path, raw):
+        if name == "write_file" and raw and (missing := self.unread(path, raw)):
+            raise ToolError(f"{path.name} already exists and {missing} of its lines have not been read in full since it last "
+                            "changed. Read all of it with read_file first, or use edit_file to change only part of it.")
 
     # -- configuration -----------------------------------------------------
     def enabled_tools(self) -> List[str]:
@@ -200,6 +208,7 @@ class ToolRunner:
             if name in ("write_file", "edit_file"):
                 path = self._resolve(args.get("path"))
                 raw = path.read_bytes() if path.is_file() else None
+                self.require_read(name, path, raw)
                 old = (raw or b"").decode("utf-8-sig")
                 new = self._new_content(name, path, old, args)
                 return {"kind": "diff", "revision": revision(path, raw, new), "path": self._rel(path), "created": not path.exists(),
@@ -302,7 +311,7 @@ class ToolRunner:
         lines = data[:READ_FILE_BYTES].decode("utf-8", "replace").splitlines()
         start = max(1, int(a.get("start") or 1))
         count = max(1, min(int(a.get("lines") or 400), 2000))
-        shown, room = [], self.read_chars
+        shown, whole, room = [], [], self.read_chars
         # Only whole lines count as read, measured as the JSON the model receives.
         for number, line in enumerate(lines[start - 1:start - 1 + count], start):
             row = f"{number:>5}  {line}"
@@ -315,8 +324,11 @@ class ToolRunner:
                 shown.append(row + " [line cut]")
                 break
             shown.append(row)
+            whole.append(number)
             room -= size
         end = start - 1 + len(shown)
+        if not partial:
+            self.saw(p, data, whole)
         left = max(0, len(lines) - end)
         result = {"path": self._rel(p), "total_lines": len(lines), "content": "\n".join(shown),
                   "more_lines_after": left}
@@ -365,6 +377,7 @@ class ToolRunner:
     def _commit_edit(self, name, args, expected):
         path = self._resolve(args.get("path"))
         raw = path.read_bytes() if path.is_file() else None
+        self.require_read(name, path, raw)
         old = (raw or b"").decode("utf-8-sig")
         new = self._new_content(name, path, old, args)
         original_revision=revision(path,raw)
@@ -395,6 +408,8 @@ class ToolRunner:
                 os.replace(temp, path)
         finally:
             Path(temp).unlink(missing_ok=True)
+        if name == "write_file" or not self.unread(path, raw or b""):
+            self.saw(path, data, range(1, len(data.decode("utf-8", "replace").splitlines()) + 1))
         if not self.edit_turn or self.edit_turn!=getattr(self,"journal_turn",None):
             self.journal_turn=self.edit_turn
             self.journal={}
@@ -482,6 +497,7 @@ class ToolRunner:
 
     def _git(self, *args: str) -> str:
         r = subprocess.run(["git", "-C", str(self.workspace()), *args], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                            timeout=15, encoding="utf-8", errors="replace")
         if r.returncode != 0:
             raise ToolError((r.stderr or r.stdout or "git failed").strip()[:400])
@@ -501,14 +517,11 @@ class ToolRunner:
         blocked, _ = check_command(cmd)
         if blocked:
             raise ToolError(f"refused: {blocked}. Aperture never runs this kind of command.")
-        shell = (["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd] if sys.platform == "win32"
-                 else ["/bin/bash", "-c", cmd])
         try:
-            r = subprocess.run(shell, cwd=str(self.workspace()), capture_output=True, text=True, timeout=60,
-                               encoding="utf-8", errors="replace")
-        except subprocess.TimeoutExpired:
-            raise ToolError("command timed out after 60 seconds")
-        return {"exit_code": r.returncode, "stdout": _cap(r.stdout, 2500), "stderr": _cap(r.stderr, 800)}
+            seconds = int(a.get("timeout_seconds") or shell.DEFAULT_SECONDS)
+        except (TypeError, ValueError):
+            seconds = shell.DEFAULT_SECONDS
+        return shell.run(cmd, str(self.workspace()), max(1, min(seconds, shell.MAX_SECONDS)), self.cancelled)
 
     def _t_save_note(self, a: Dict[str, Any]) -> Dict[str, Any]:
         target = str(a.get("target") or "memory")

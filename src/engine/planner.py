@@ -14,7 +14,10 @@ GIB = 1024 ** 3
 MIB = 1024 ** 2
 HEADROOM = GIB                       # left free on the GPU for the desktop and other apps
 FIT = ("--fit", "on", "--fit-target", str(HEADROOM // MIB))
-CONTEXTS = (32768, 16384, 8192, 4096, 2048)
+CONTEXTS = (65536, 32768, 16384, 8192, 4096, 2048)
+ORDINARY = 32768                     # beyond this, only models whose context is cheap go further by default
+CHEAP = 1 / 6                        # share of the memory pool
+COMPACT = ("-ctk", "q8_0", "-ctv", "q8_0")   # half the context memory, which leaves the GPU more room for experts
 LOOKUP = ("--spec-type", "ngram-mod", "--spec-ngram-mod-n-match", "16",
           "--spec-ngram-mod-n-min", "8", "--spec-ngram-mod-n-max", "16")
 # The hand-placed presets were measured on one 16 GB card.
@@ -79,16 +82,19 @@ def detect(use_gpu=True):
     return Machine(performance_cores(), memory(), gpus() if use_gpu else ())
 
 
-def context(model, machine):
-    """Largest standard context that does not push weights off the GPU, or stays a small share if they do not fit."""
-    limit = model.context or CONTEXTS[2]
+def context(model, machine, wanted=0):
+    """The size the user asked for, or the largest standard one that costs little or leaves the weights on the GPU."""
+    limit = model.context or CONTEXTS[-3]
+    if wanted:
+        return min(limit, max(CONTEXTS[-1], wanted))
     choices = [n for n in CONTEXTS if n <= limit] or [limit]
     pool = machine.vram or machine.ram // 2
     for n in choices:
-        if model.size + n * model.kv_bytes <= pool * 0.92:
+        cost = model.cache_bytes(n)
+        cheap = cost <= pool * CHEAP and (machine.vram or n <= ORDINARY)
+        if cheap or n <= ORDINARY and model.size + cost <= pool * 0.92:
             return n
-    floor = min(choices[0], 8192)
-    return next((n for n in choices if n <= floor or n * model.kv_bytes <= pool * 0.15), choices[-1])
+    return next((n for n in choices if n <= 8192), choices[-1])
 
 
 def cache_mib(model, share, pool):
@@ -108,23 +114,24 @@ class Option:
     runtime: str = "stock"
 
 
-def options(model, machine, runtimes=()):
+def options(model, machine, runtimes=(), wanted=0):
     """Applicable ways to run this model. The first is the reference, `recommended` picks the default."""
-    n = context(model, machine)
+    n = context(model, machine, wanted)
     size = f"{n // 1024}K context"
     gpu = bool(machine.vram)
-    fits = model.size + n * model.kv_bytes <= machine.vram * 0.92
+    fits = model.size + model.cache_bytes(n) <= machine.vram * 0.92
     base = FIT if gpu else ()
     rows = [Option("Custom", "Auto", ("full GPU" if fits else "GPU + CPU" if gpu else "CPU") + "  ·  " + size, n, base)]
     offloaded = gpu and not fits and model.expert_layers > 0 and 0 < model.experts <= 65536
     cached = base
     if offloaded:
-        cached = (*base, "--moe-cache-mib", str(cache_mib(model, 0, machine.vram)), "--moe-cache-cpu-share", "0.95")
+        cached = (*base, "--moe-cache-mib", str(cache_mib(model, 0, machine.vram)),
+                  "--moe-cache-cpu-share", "0.95", *COMPACT)
         rows.append(Option("Custom Cache", "Expert cache", "keeps busy experts on the GPU", n, cached))
         if model.size - machine.vram > machine.ram * 0.6 and "stream" in runtimes:
             budget = str(cache_mib(model, 0.5, machine.vram))
             rows.append(Option("Custom Stream", "Stream", "reads experts directly from the SSD", n,
-                               (*base, "--moe-cache-mib", budget, "--moe-cache-cpu-share", "0.95"), "stream"))
+                               (*base, "--moe-cache-mib", budget, "--moe-cache-cpu-share", "0.95", *COMPACT), "stream"))
     rows.append(Option("Custom Echo", "Echo", "faster when replies repeat the prompt", n, (*cached, *LOOKUP)))
     if model.partial_state and "edit" in runtimes:
         rows.append(Option("Custom Edit", "Edit", "faster rereads of edited prompts", n,

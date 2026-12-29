@@ -114,11 +114,11 @@ class Decoder:
         return info
 
     def n_ctx(self, override: int = 0) -> int:
-        if override and override > 0:
-            return int(override)
         real = self.props().get("n_ctx")
         if real:
-            return int(real)
+            return min(int(real), int(override)) if override and override > 0 else int(real)
+        if override and override > 0:
+            return int(override)
         return int(os.environ.get("APERTURE_CONTEXT", "2048"))
 
     def count_tokens(self, text: str) -> int:

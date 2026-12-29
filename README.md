@@ -120,6 +120,8 @@ Aperture reads each GGUF you open and offers only the options that suit it. Swit
 | **Echo** | Every model | Drafts from repeated text, such as code edits |
 | **Edit** | Models that can't rewind their state token by token | Keeps checkpoints inside long prompts |
 
+Set a context size in Settings if the automatic one is too small or uses too much memory.
+
 Expert cache or Stream becomes the default when it applies. Every option except Auto can change the wording of a reply.
 
 ### Inspect a reply
@@ -167,7 +169,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Destination dist\Aperture-de
 | **Supervised** | Automatic | Ask first | Ask first |
 | **Auto-edits** | Automatic | Automatic | Ask first |
 
-File tools stay inside the workspace folder you choose. An approved shell command can reach anything your Windows account can. Aperture refuses a short list of destructive commands, such as formatting a drive, even if you approve them.
+File tools stay inside the workspace folder you choose. An approved shell command can reach anything your Windows account can. Aperture refuses a short list of destructive commands, such as formatting a drive or deleting your home folder, even if you approve them.
+
+A model must read all of an existing file before it can overwrite it. Commands stop after two minutes unless the model asks for longer, up to 30 minutes, and **Stop** ends a running command.
 
 These checks reduce accidents. They are not a sandbox, so review each command before you allow it.
 

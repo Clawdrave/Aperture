@@ -53,7 +53,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "auto_summarize": True,      # summarize older turns with the local model when the context fills
     "keep_recent_ratio": 0.5,    # share of the free context kept verbatim after a summary
     "recall_k": 3,               # memories injected per turn (0 disables)
-    "context_override": 0,       # 0 = read the real size from llama-server /props
+    "context_override": 0,       # context size for opened models and a lower limit for presets, 0 = automatic
     "tools_mode": "off",         # off | supervised | auto-edits
     "tool_groups": ["files", "git", "memory"],
     "workspace": "",             # folder the file/git/shell tools may use

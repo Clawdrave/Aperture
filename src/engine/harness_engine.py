@@ -272,6 +272,7 @@ class TurnEngine:
             session["summary"] = summary
             after = self.budget(session, tool_schemas, recent)
         self.sessions.touch(sid, summary=summary, summary_upto=session["summary_upto"])
+        self.tools.forget_reads()
         emit({"type": "compacted", "summary": self.sessions.get(sid, with_messages=False)["summary"],
               "summary_upto": older[-1]["seq"], "method": method, "condensed_messages": len(older),
               "seconds": round(time.time() - started, 2)})
@@ -367,6 +368,7 @@ class TurnEngine:
     # ------------------------------------------------------------------- turns
     def stop(self) -> None:
         self.stop_requested.set()
+        self.tools.cancelled.set()
         self.decoder.abort()
         with self.approvals_lock:
             for entry in self.approvals.values():
@@ -495,7 +497,7 @@ class TurnEngine:
             self.tools.read_chars = max(READ_FILE_CHARS, min(16000, self.decoder.n_ctx(cfg["context_override"]) * 3 // 8))
             names = [s["function"]["name"] for s in schemas]
             turn_id = uuid.uuid4().hex
-            self.tools.edit_turn=(sid,turn_id)
+            self.tools.begin_turn(sid,turn_id)
             totals = {"completion_tokens": 0, "seconds": 0.0, "turn_id": turn_id}
             last: Dict[str, Any] = {}
             rounds = 0

@@ -7,11 +7,13 @@ import hashlib
 import re
 import shutil
 import threading
+import time
 
 GIB = 1024 ** 3
 MAX_BYTES = 12 * GIB
 MIN_FREE = 10 * GIB          # never fill the drive for a cache
 WORTH_SECONDS = 3.0          # rereading faster than this is not worth the disk writes
+IDLE_SECONDS = 20.0          # save once a chat has been quiet this long, so a crash loses little
 GROWTH = 1.15                # until then an older file still covers most of the prompt
 ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
@@ -26,16 +28,16 @@ class PromptStore:
             stale.unlink(missing_ok=True)
 
     # ---- decoder lifetime ------------------------------------------------
-    def attach(self, *identity, token_bytes=0):
+    def attach(self, *identity, size=None):
         with self.lock:
             self.identity = hashlib.sha256(repr(identity).encode()).hexdigest()[:16]
-            self.token_bytes = token_bytes
-            self.owner, self.tokens, self.rate = None, 0, 0.0
+            self.size = size            # tokens -> bytes, when known
+            self.owner, self.tokens, self.rate, self.quiet_since = None, 0, 0.0, None
 
     def detach(self):
         with self.lock:
             self.identity = self.owner = None
-            self.tokens, self.rate, self.token_bytes = 0, 0.0, 0
+            self.tokens, self.rate, self.size, self.quiet_since = 0, 0.0, None, None
 
     def path(self, sid):
         return self.folder / f"{sid}.{self.identity}.kv"
@@ -44,6 +46,7 @@ class PromptStore:
     def enter(self, sid):
         """Before a turn. Save the chat being left and restore this one. Returns restored tokens."""
         with self.lock:
+            self.quiet_since = None
             if not self.identity or (sid and sid == self.owner):
                 return 0
             self.save()
@@ -66,15 +69,24 @@ class PromptStore:
         """After a turn. The decoder now holds this chat."""
         with self.lock:
             self.owner = sid if sid and ID.match(sid) else None
+            self.quiet_since = time.monotonic()
             self.tokens = int(stats.get("prompt_tokens_total") or 0) + int(stats.get("completion_tokens") or 0)
             # Short continuations say little about how fast a long prompt is read.
             if (totals.get("prompt_tokens_read") or 0) >= 256 and totals.get("prompt_read_rate"):
                 self.rate = float(totals["prompt_read_rate"])
 
+    def idle(self):
+        """Called regularly. Saves a quiet chat once. A new turn waits for the save to finish."""
+        with self.lock:
+            if self.quiet_since is None or time.monotonic() - self.quiet_since < IDLE_SECONDS:
+                return False
+            self.quiet_since = None
+            return self.save()
+
     def displaced(self):
         """Something other than a chat used the decoder."""
         with self.lock:
-            self.owner = None
+            self.owner = self.quiet_since = None
 
     def save(self):
         with self.lock:
@@ -85,7 +97,7 @@ class PromptStore:
                 return False
             path = self.path(sid)
             covered = self.saved.get(path.name, 0)
-            estimate = tokens * self.token_bytes
+            estimate = self.size(tokens) if self.size else 0
             try:
                 self.folder.mkdir(parents=True, exist_ok=True)
                 if path.is_file() and covered <= tokens <= covered * GROWTH:

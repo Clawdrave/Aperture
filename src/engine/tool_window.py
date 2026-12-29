@@ -122,6 +122,7 @@ def fit(engine, sid, session, schemas, messages, budget, emit):
             found = candidate(n, limit)
             if found:
                 engine._window_boundary = (identity, n, limit)
+                engine.tools.forget_reads()
                 _, after = found
                 emit({"type": "status", "text": f"Condensed {n} completed tool exchanges · "
                       f"{after['window_saved']:,} estimated tokens saved. Full history retained.",

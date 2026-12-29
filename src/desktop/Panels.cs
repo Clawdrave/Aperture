@@ -119,7 +119,8 @@ partial class Shell {
         var limit=Field("Reply tokens  ·  64–32,768","max_tokens");
         var recall=Field("Memories per turn  ·  0–8","recall_k");
         var keep=Field("Recent share  ·  0.2–0.8","keep_recent_ratio");
-        var ctx=Field("Context override  ·  0 = auto","context_override");
+        var ctx=Field("Context size  ·  0 = auto","context_override");
+        Add(Para("Models you open reload with this size. Larger sizes need more memory. Built-in presets can only be lowered.",12,Sub));
         var summarize=Toggle("Summarize older messages",cfg.B("auto_summarize"));
         var record=Toggle("Record token scores",cfg.B("record_tokens"));
         var speak=Toggle("Read replies aloud",cfg.B("speak_replies"));
