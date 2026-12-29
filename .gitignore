@@ -1,0 +1,36 @@
+# Build output
+/.work/
+/dist/
+bin/
+obj/
+*.download
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Model weights and local data
+*.gguf
+*.safetensors
+*.part
+*.db
+*.sqlite*
+*.log
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+
+# Editors and operating systems
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+desktop.ini

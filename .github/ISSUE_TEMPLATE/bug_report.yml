@@ -1,0 +1,49 @@
+name: Bug report
+description: Something isn't working
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove private chats, names, tokens and local paths before posting. Report security problems through the security policy.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Choose...
+        3. See...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Aperture version
+      placeholder: 1.4.2-preview
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and quantization
+      placeholder: Qwen3 8B, Q4_K_M
+  - type: input
+    id: system
+    attributes:
+      label: Windows version, GPU and driver
+      placeholder: Windows 11, RTX 4070, driver 610.60
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message
+      render: text

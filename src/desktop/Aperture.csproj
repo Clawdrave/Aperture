@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>Aperture.ico</ApplicationIcon>
+    <UseWPF>true</UseWPF>
+    <OutputType>WinExe</OutputType>
+    <Version>1.4.2-preview</Version>
+    <Company>Clawdrave</Company>
+    <Copyright>Aperture © 2026 Clawdrave</Copyright>
+    <Product>Aperture</Product>
+    <PackageLicenseExpression>CC-BY-SA-4.0</PackageLicenseExpression>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <PublishTrimmed>false</PublishTrimmed>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <PathMap>$(MSBuildThisFileDirectory)=/src/</PathMap>
+    <RuntimeFrameworkVersion>10.0.13</RuntimeFrameworkVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Aperture.ico" />
+  </ItemGroup>
+</Project>

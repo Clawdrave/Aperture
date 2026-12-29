@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+# Benchmark data is verified by hash.
+*.jsonl -text
+*.ico binary
+*.png binary
