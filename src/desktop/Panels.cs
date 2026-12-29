@@ -46,17 +46,20 @@ partial class Shell {
         box.Unchecked+=(_,_)=>change?.Invoke(false);
         return box;
     }
+    static string Shorten(string text,int size)=>text.Length>size?text[..(size-1)]+"…":text;
     void Models(){
         PanelBase("Models");
-        Add(Para("Choose a local checkpoint. Aperture checks the new file before switching.",13));
+        Add(Para("Choose a local checkpoint. Aperture reads its settings and fits them to this PC.",13));
         Add(Entry("\uE8E5","Open local GGUF…",OpenGguf).Space(0,10));
-        Add(Para("Use Standard as your reference. Placement and draft settings can change output.",12,Sub).Space(0,6));
+        Add(Para("Use Auto or Standard as your reference. Placement and draft settings can change output.",12,Sub).Space(0,6));
         if(lastError!="")Add(Para(lastError,13,Gold).Space(0,12));
         if(models.ValueKind!=JsonValueKind.Array)return;
         var present=models.EnumerateArray().Select(el=>el.ToString()).ToHashSet();
+        var options=customOptions.ToDictionary(o=>o.S("key"));
         foreach(var (section,keys) in new[]{
+            (Shorten(customName,34).ToUpperInvariant(),options.Keys.ToArray()),
             ("INKLING 2 MINI    /    NVFP4    ·    64K",new[]{"Standard","Sprint","Forecast","Rewrite","Echo"}),
-            ("LOCAL CHECKPOINTS",new[]{"Custom","Qwen4","Qwen4 Stream+","Qwen4 Stream","Qwen4 Demand","Qwen4 Forecast","Qwen3.8","Qwen3.8 Fast","Qwen3.8 Edit","Qwen3.8 Focus","Qwen3.8 MTP","Qwen3-VL","Qwen3-VL Echo"}),
+            ("LOCAL CHECKPOINTS",new[]{"Qwen4","Qwen4 Stream+","Qwen4 Stream","Qwen4 Demand","Qwen4 Forecast","Qwen3.8","Qwen3.8 Fast","Qwen3.8 Edit","Qwen3.8 Focus","Qwen3.8 MTP","Qwen3-VL","Qwen3-VL Echo"}),
             ("INKLING    /    MORE PROFILES",new[]{"Balanced","Fast","Expert","DSpark"})}){
           if(!keys.Any(present.Contains))continue;
           Add(Label(section));
@@ -80,7 +83,7 @@ partial class Shell {
                 "Expert"=>("Expert","Lab   ·   shared expert cache"),
                 "Qwen4 Demand"=>("Qwen 4   /   Demand","Lab   ·   BF16   ·   8K"),
                 "DSpark"=>("DSpark","Lab   ·   two-token drafts"),
-                "Custom"=>(customName.Length>24?customName[..21]+"…":customName,"Local GGUF   ·   auto fit   ·   8K"),
+                _ when options.TryGetValue(key,out var o)=>(o.S("title"),o.S("detail")+(o.B("recommended")?"   ·   default":"")),
                 "Qwen4"=>("Qwen4-35B-A3B","BF16   ·   8K"),
                 "Qwen3.8"=>("Qwen3.8-27B","IQ4_XS   ·   8K"),
                 _=>("Qwen3-VL 8B Caption","Q6_K   ·   32K   ·   Text only")};
@@ -123,10 +126,12 @@ partial class Shell {
         var prefetch=Toggle("Prefetch predicted experts",cfg.B("forecast_prefetch"));
         var capture=Toggle("Collect expert IDs on next load",cfg.B("record_routes"));
         var pause=Toggle("Pause cavity during generation",cfg.B("pause_visualization_while_generating"));
+        var reuse=Toggle("Keep long prompts between loads",cfg.B("save_prompts"));
         var motion=Toggle("Animate the home screen",!flux.Quiet);
         var parallel=Toggle("Read independent files together",cfg.B("parallel_reads"));
         var dedup=Toggle("Reference identical tool results",cfg.B("compact_duplicates"));
         Add(summarize,record,Para("Recordings can include reasoning and tool arguments. Stored locally with the chat.",12,Sub),
+            reuse,Para("Long chats reopen without being read again. Files can reach several gigabytes. Turning this off deletes them.",12,Sub),
             Label("WORKSPACE"),parallel,dedup,Para("When context is full, identical results can point to the first copy. The saved chat stays intact.",12,Sub),
             Label("DESKTOP"),speak,pause,motion,capture,prefetch,
             Para("Forecast only. Hints may increase memory traffic. Switch profiles and back to apply.",12,Sub),
@@ -139,7 +144,7 @@ partial class Shell {
             if(!double.IsFinite(temp)||!double.IsFinite(share)||temp<0||temp>2||count<0||count>8||max<64||max>32768||share<.2||share>.8||contextValue<0||contextValue>1048576)
                 throw new Exception("Check the ranges shown in Settings.");
             worker.Send(new{op="settings",values=new{temperature=temp,max_tokens=max,recall_k=count,keep_recent_ratio=share,context_override=contextValue,
-                parallel_reads=parallel.IsChecked,compact_duplicates=dedup.IsChecked,auto_summarize=summarize.IsChecked,record_tokens=record.IsChecked,record_routes=capture.IsChecked,forecast_prefetch=prefetch.IsChecked,speak_replies=speak.IsChecked,pause_visualization_while_generating=pause.IsChecked}});
+                parallel_reads=parallel.IsChecked,compact_duplicates=dedup.IsChecked,auto_summarize=summarize.IsChecked,record_tokens=record.IsChecked,record_routes=capture.IsChecked,forecast_prefetch=prefetch.IsChecked,save_prompts=reuse.IsChecked,speak_replies=speak.IsChecked,pause_visualization_while_generating=pause.IsChecked}});
             flux.Quiet=motion.IsChecked!=true;
             File.WriteAllText(Path.Combine(Worker.Home,"motion.txt"),flux.Quiet?"off":"on");
             ClosePanel();Flash("Settings saved");

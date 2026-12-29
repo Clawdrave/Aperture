@@ -63,7 +63,7 @@ partial class Shell {
             "Aperture "+receipt.S("suite")+" "+receipt.S("scorer")+".json");
     }
     void BenchView(){
-        bool ok=ready&&!busy&&!rebuilding&&!loading&&(supportsAfter||(selected=="Custom"&&capture=="Ambient"))&&(capture is "Ambient" or "Replay")&&!instanceInfo.B("fence");
+        bool ok=ready&&!busy&&!rebuilding&&!loading&&(supportsAfter||(selected.StartsWith("Custom")&&capture=="Ambient"))&&(capture is "Ambient" or "Replay")&&!instanceInfo.B("fence");
         var tabs=new UniformGrid{Rows=2,Columns=3};
         foreach(string id in new[]{"code","edits","recall","gsm10","gsmfull","arc"}){
             var name=id=="arc"?"ARC · 1,172":id=="recall"?"Recall · 9":id=="code"?"Code · 4":id=="edits"?"Edits · 3":id=="gsm10"?"Math · 10":"Full · 1,319";

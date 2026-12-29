@@ -105,7 +105,8 @@ sealed class Worker : IDisposable {
         try{
             if(proc!=null&&!proc.HasExited){
                 proc.StandardInput.WriteLine("{\"op\":\"quit\"}");
-                proc.WaitForExit(2400);
+                // Time to finish writing the open chat's processed prompt.
+                proc.WaitForExit(15000);
             }
         }catch{}
         if(job!=IntPtr.Zero)CloseHandle(job);

@@ -1,6 +1,8 @@
 """Desktop worker. Parent communicates via stdin/stdout. Inference uses a Windows AF_UNIX socket."""
 import ctypes
+import gguf
 import harness_studio as studio
+import planner
 import queue
 import hashlib
 import http.client
@@ -20,6 +22,7 @@ sys.stdin.reconfigure(encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8")
 from harness_engine import TurnEngine
 from harness_decoder import Decoder
+from prompt_store import PromptStore
 from harness_store import Settings, SessionStore, WorkspaceNotes
 from harness_tools import ToolRunner, find_download
 from aperture_softspace_cpu import CPUCavity
@@ -68,6 +71,8 @@ if research.is_file():
     profiles["Expert"] = (*profiles["Standard"][:5], ["--reasoning-effort","none",
                           "--moe-cache-mib","512","--moe-cache-cpu-share","0.95"])
     profiles["Qwen4 Demand"] = profiles["Qwen4"]
+machine = studio.device()
+pc = planner.detect(bool(machine))
 predictor = assets / "predictor" / "llama-server.exe"
 stream = assets / "stream" / "llama-server.exe"
 stream_plus = assets / "stream-plus" / "llama-server.exe"
@@ -102,11 +107,11 @@ if edit_server.is_file() and edit_server.with_name("llama-server-impl.dll").is_f
     profiles["Qwen3.8 Focus"] = profiles["Qwen3.8 Edit"]
 
 def decoder_path(name):
-    if name in ("Qwen3.8 Edit","Qwen3.8 Focus"):
+    if name in ("Qwen3.8 Edit","Qwen3.8 Focus","Custom Edit"):
         return edit_server
     if name == "Qwen4 Stream+":
         return stream_plus
-    if name == "Qwen4 Stream":
+    if name in ("Qwen4 Stream","Custom Stream"):
         return stream
     if name in policies:
         return predictor
@@ -120,14 +125,26 @@ def draft_profile():
 if draft.is_file():
     profiles["DSpark"]=draft_profile()
 custom_file = STATE_DIR / "desktop-custom.txt"
+custom_model, custom_options = None, []
+def is_custom(name):
+    return name.split(" ")[0] == "Custom"
+def drop_custom():
+    global custom_model, custom_options
+    custom_model, custom_options = None, []
+    for name in [name for name in profiles if is_custom(name)]:
+        del profiles[name]
 def custom_profile(path):
     p = Path(path)
     if not p.is_absolute() or str(p).startswith("\\\\") or p.suffix.lower() != ".gguf" or not p.is_file():
         raise ValueError("Select a local GGUF model file.")
-    with p.open("rb") as f:
-        if f.read(4) != b"GGUF":
-            raise ValueError("Invalid GGUF file header")
-    profiles["Custom"] = (p, p.stem, 8192, 0, None, ["--fit", "on", "--fit-target", "1024"])
+    global custom_model, custom_options
+    info = gguf.read(p)
+    runtimes = [name for name,exe in (("stream",stream),("edit",edit_server)) if exe.is_file()]
+    rows = planner.options(info, pc, runtimes)
+    drop_custom()
+    custom_model, custom_options = info, rows
+    for row in rows:
+        profiles[row.key] = (p, p.stem, row.context, 0, None, list(row.args))
 if custom_file.is_file() and Path(custom_file.read_text(encoding="utf8")).parent==model_root:
     try:
         custom_profile(custom_file.read_text(encoding="utf-8"))
@@ -146,7 +163,6 @@ bench_stop=threading.Event()
 benchmarking=threading.Event()
 current = None
 current_custom = None
-machine = studio.device()
 capture="Ambient"
 capture_layer=-1
 capture_head=0
@@ -155,14 +171,27 @@ stride_enabled=False
 flow="off"
 time_fence=False
 verify_scores=False
+def attention_ready():
+    """The analysis decoder records ordinary attention. It covers 128 layers and heads."""
+    m = custom_model
+    return bool(m and machine and 0<m.heads<=128 and m.layers<=128 and "." not in m.arch
+                and not m.arch.startswith(("mamba","rwkv","jamba","falcon-h1","bert","t5")))
+
+def has_experts():
+    return bool(custom_model and custom_model.experts) if is_custom(active) else not active.startswith("Qwen3")
+
 def supports_after():
+    if is_custom(active):
+        return active in ("Custom","Custom Cache","Custom Echo") and attention_ready()
     return active in ("Standard","Fast","Sprint","Echo","Qwen3.8","Qwen3.8 Fast")
 
 def compatible():
+    if is_custom(active):
+        return attention_ready()
     return active in ("Standard","Fast","Sprint","Echo","Balanced","Qwen3.8","Qwen3.8 Fast","Qwen3.8 Focus","Qwen3.8 Edit","Qwen3-VL","Qwen3-VL Echo")
 ready = False
 def available():
-    return [k for k,v in profiles.items() if v[0].is_file() and (machine or k=="Custom")]
+    return [k for k,v in profiles.items() if v[0].is_file() and (machine or is_custom(k))]
 def choose_default():
     global active
     if not available():
@@ -170,7 +199,8 @@ def choose_default():
             if path.name.lower().startswith(("mmproj","inkling-dspark")): continue
             try:
                 custom_profile(path)
-                break
+                active = planner.recommended(custom_options)
+                return
             except (ValueError,OSError):
                 continue
     active = next(iter(available()), "Standard")
@@ -262,8 +292,10 @@ def search(q):
             [{"past_chat": h["title"], "role": h["role"], "text": h["snippet"]} for h in sessions.search(q, 5)])
 
 
+prompts_dir = STATE_DIR / "prompts"
 tools = ToolRunner(settings, notes, search, DOWNLOADS_DIR)
 decoder = LocalDecoder("localhost", 0, 3600)
+prompts = PromptStore(prompts_dir, decoder, lambda: settings.get()["save_prompts"])
 generating = threading.Event()
 engine = TurnEngine(decoder, sessions, settings, notes, memory, tools, lambda: profiles[active][1],
                     field.pulse, generating)
@@ -277,6 +309,9 @@ def status():
 
 def unload():
     global process, ready, route_pipe
+    if ready and process and process.poll() is None and not in_turn.is_set():
+        prompts.save()
+    prompts.detach()
     ready = False
     decoder.snapshot=None
     if process and process.poll() is None:
@@ -294,7 +329,7 @@ def unload():
 def tuning_path():
     path, alias, ctx, cpu, gpu, extra = profiles[active]
     binary = decoder_path(active)
-    parameters = (ctx,cpu,gpu,extra)
+    parameters = (ctx,cpu,gpu,extra,pc)
     if active in policies:
         parameters += (forecast_policy(),)
     key = studio.fingerprint(path,binary,active,parameters,machine,[draft] if active=="DSpark" else [binary.with_name("llama-server-impl.dll")] if binary==edit_server else [])
@@ -316,7 +351,7 @@ def store_tune(row):
     temp.write_text(json.dumps(dict(row,key=target.stem),indent=2),encoding="utf8")
     temp.replace(target)
 
-def launch_model(candidate=None):
+def launch_model(candidate=None, fitted=False):
     global ready, process, fault, load_info, route_pipe, current, current_custom
     started = time.perf_counter()
     try:
@@ -336,8 +371,12 @@ def launch_model(candidate=None):
                     if hashlib.file_digest(f,"sha256").hexdigest()!=expected:raise ValueError("Analysis runtime mismatch")
         if analysis:
             ctx=4096
-            cpu,gpu=(9,99) if alias=="thinkingmachines/Inkling-2-Mini" else (0,40 if active.startswith("Qwen3.8") else 99)
-            extra=["-ub","128","--no-context-shift","--cache-ram","0","--swa-full"]
+            if is_custom(active):
+                cpu,gpu,fixed=0,None,list(planner.FIT)
+            else:
+                cpu,gpu=(9,99) if alias=="thinkingmachines/Inkling-2-Mini" else (0,40 if active.startswith("Qwen3.8") else 99)
+                fixed=[]
+            extra=[*fixed,"-ub","128","--no-context-shift","--cache-ram","0","--swa-full"]
             if cpu:extra+=["--reasoning-effort","none"]
 
         lab = binary in (predictor, research, stream, stream_plus)
@@ -354,7 +393,7 @@ def launch_model(candidate=None):
             env.pop(key, None)
         for key in ("APERTURE_FLOW","APERTURE_FLOW_STATS","APERTURE_STRIDE","APERTURE_STRIDE_TRACE","APERTURE_PRISM","APERTURE_LAYER","APERTURE_HEAD","APERTURE_PRISM_ROUTES","APERTURE_AFTER","APERTURE_OBSERVE","APERTURE_FENCE","APERTURE_SCORE_LANE","APERTURE_VERIFY_SCORES"):env.pop(key,None)
         if analysis:
-            if capture=="Microscope" and alias=="thinkingmachines/Inkling-2-Mini" and settings.get().get("record_routes",True):
+            if capture=="Microscope" and has_experts() and settings.get().get("record_routes",True):
                 env["APERTURE_PRISM_ROUTES"]="1"
             env.update(APERTURE_PRISM=capture,APERTURE_LAYER=str(capture_layer),APERTURE_HEAD=str(capture_head))
         if ambient_relay:
@@ -410,17 +449,26 @@ def launch_model(candidate=None):
                 raise ValueError("Invalid model header")
         saved = saved_tune()
         mode = "Reference" if analysis else candidate or (saved["winner"] if saved.get("apply") else "Reference")
-        placement = ["-ngl", str(gpu), "--n-cpu-moe", str(cpu)] if gpu is not None else []
+        placement = []
+        if gpu is not None:
+            target = planner.Machine(pc.threads,pc.ram) if fitted else pc
+            placement, extra = planner.preset(target,cpu,gpu,extra)
         if not machine:
-            placement, extra = ["-ngl","0"], (extra if analysis else [])
+            placement = ["-ngl","0"]
+            extra = planner.without(extra,"--fit","--fit-target")
         args = [str(binary), "-m", str(path), "--alias", alias, "--host", str(address), "--no-ui",
-                "-c", str(ctx), "-np", "1", *placement, "-fa", "on" if machine and not analysis else "off",
-                "-t", "8", "--no-warmup", "--jinja", *extra]
+                "-c", str(ctx), "-np", "1", *placement, "-fa", "off" if analysis or not machine else "auto" if is_custom(active) else "on",
+                "-t", str(pc.threads), "--no-warmup", "--jinja", *extra]
         if not analysis and active in ("Standard","Fast"):
             args += ["--spec-type", "ngram-mod"]
         if not analysis and active in ("Standard","Fast","Balanced","DSpark","Expert","Sprint","Rewrite","Echo","Forecast"):
             args += ["-ctk", "q8_0", "-ctv", "q8_0"]
         args = studio.tune_args(args,mode)
+        reusable = capture=="Ambient"
+        if reusable:
+            prompts_dir.mkdir(parents=True,exist_ok=True)
+            # Relative, because the decoder opens part of the file with the ANSI code page.
+            args += ["--slot-save-path", os.path.relpath(prompts_dir,base)]
         unload()
         load_info = {}
         fault = ""
@@ -453,6 +501,11 @@ def launch_model(candidate=None):
                 fingerprint = ("measured-v2", str(path), file_info.st_size, file_info.st_mtime_ns,
                                binary.stat().st_mtime_ns, actual.get("build_info"))
                 decoder.count_identity = hashlib.sha256(repr(fingerprint).encode()).hexdigest()[:24]
+                if reusable:
+                    # State files only load into the same weights, runtime and cache layout.
+                    layout = [args[args.index(flag)+1] for flag in ("-ctk","-ctv","-fa") if flag in args]
+                    prompts.attach(decoder.count_identity,binary.parent.name,layout,
+                                   token_bytes=custom_model.kv_bytes if is_custom(active) else 0)
                 decoder.profile = active
                 decoder.prism=analysis
                 decoder.deferred=deferred
@@ -463,9 +516,9 @@ def launch_model(candidate=None):
                                  draft=args[args.index("--spec-type")+1] if "--spec-type" in args else "off",
                                  engine=("Aperture Lab · " if lab else "")+str(actual.get("build_info") or "llama.cpp")[:100])
                 if not tuning.is_set():
-                    if active == "Custom":
+                    if is_custom(active):
                         custom_file.write_text(str(path), encoding="utf8")
-                        current_custom = profiles[active]
+                        current_custom = path
                     profile_file.write_text(active)
                     current = active
                 ready = True
@@ -474,6 +527,10 @@ def launch_model(candidate=None):
     except Exception:
         if not ready:
             unload()
+            # A measured placement can fail when other apps hold GPU memory. Fit once instead.
+            if (machine and not fitted and not stop.is_set() and not tuning.is_set() and
+                    capture not in ("Live","Microscope") and profiles[active][4] is not None and pc.reference):
+                return launch_model(candidate,fitted=True)
         raise
 
 def load():
@@ -485,9 +542,9 @@ def load():
         # Failures before unload leave the previous decoder running.
         capture=load_info.get("capture","Ambient") if ready else "Ambient"
         if current_custom:
-            profiles["Custom"]=current_custom
-        elif active=="Custom" and current:
-            profiles.pop("Custom",None)
+            custom_profile(current_custom)
+        elif is_custom(active) and current:
+            drop_custom()
         if current and not stop.is_set():
             active = current
             warning = fault
@@ -507,6 +564,7 @@ def calibrate():
     old=load_info.get("tune_mode","Reference")
     rows=[]
     result={}
+    prompts.enter(None)
     try:
         starting_key=tuning_path().stem
         variants = []
@@ -607,6 +665,8 @@ def config():
     schemas = tools.schemas()
     emit(dict(type="config", settings=settings.get(), tools=tools.enabled_tools(),
               custom=profiles["Custom"][0].stem if "Custom" in profiles else "",
+              custom_options=[dict(key=row.key,title=row.title,detail=row.detail,recommended=row.key==planner.recommended(custom_options))
+                              for row in custom_options],
               schema_chars=len(json.dumps(schemas)) if schemas else 0,
               models=available(), model_folder=str(model_root)))
 
@@ -635,8 +695,11 @@ def interrupted():
         except (OSError,KeyError,ValueError):pass
 
 def turn(req):
+    chat=req.get("sid")
     def relay(event):
+        nonlocal chat
         if event.get("type")=="session":
+            chat=event["session"]["id"]
             try:
                 pending=marker.with_suffix(".tmp")
                 pending.write_text(event["session"]["id"],encoding='utf8')
@@ -644,14 +707,19 @@ def turn(req):
             except OSError:pass
         emit(event)
     try:
-        engine.run_turn(req.get("sid"), req["text"], relay, remember=req.get("remember", False),
+        restored=prompts.enter(chat)
+        if restored:
+            emit(dict(type="status",text=f"Restored {restored:,} processed tokens from disk"))
+        result=engine.run_turn(chat, req["text"], relay, remember=req.get("remember", False),
                         attachments=req.get("attachments"))
+        prompts.leave(chat,result["stats"],result["totals"])
     except Exception as exc:
+        prompts.displaced()
         emit(dict(type="error", error=str(exc)))
     finally:
         try:marker.unlink(missing_ok=True)
         except OSError:pass
-        if active in ("Expert","Qwen4 Stream","Qwen4 Stream+") or active in policies:
+        if active in ("Expert","Qwen4 Stream","Qwen4 Stream+","Custom Stream") or active in policies:
             emit(dict(type="cache", sample=expert_snapshot()))
         history()
         in_turn.clear()
@@ -660,6 +728,7 @@ def turn(req):
 
 def fork_turn(req):
     dest=None
+    prompts.displaced()
     try:
         from prism import continue_reply
         dest=continue_reply(decoder.replay,decoder,sessions,req,engine,settings,emit)
@@ -677,7 +746,7 @@ def inspect_later(req):
     try:
         snap=getattr(decoder,"snapshot",None)
         if not snap:raise ValueError("No complete turn is available for replay.")
-        result=snap.request(decoder,req,settings.get().get('record_routes',True) and not active.startswith("Qwen"))
+        result=snap.request(decoder,req,settings.get().get('record_routes',True) and has_experts())
         emit(result)
     except Exception as exc:
         emit(dict(type="reconstruction",sid=req.get("sid"),mid=req.get("mid"),error=str(exc)))
@@ -693,6 +762,7 @@ def measure_profile(req):
             emit(dict(type='bench_progress',receipt=dict(result,rows=result['rows'][-1:])))
     final=dict(state='failed',complete=False,problem='Unable to start benchmark.')
     try:
+        prompts.enter(None)
         path,alias,*_=profiles[active]
         info=path.stat()
         digest=hashlib.sha256()
@@ -715,7 +785,7 @@ def measure_profile(req):
         decoder.replay=None
         benchmarking.clear()
         in_turn.clear()
-        if active=='Custom':final['model']='Local GGUF'
+        if is_custom(active):final['model']='Local GGUF'
         emit(dict(type='bench_done',receipt=final))
 
 def command(req):
@@ -724,7 +794,7 @@ def command(req):
     op, sid = req["op"], req.get("sid")
     if op=="benchmark":
         if benchmarking.is_set():return
-        if not ready or in_turn.is_set() or loading.is_set() or generating.is_set() or not (supports_after() or (active=='Custom' and capture=='Ambient')) or capture not in ('Ambient','Replay') or load_info.get('fence'):
+        if not ready or in_turn.is_set() or loading.is_set() or generating.is_set() or not (supports_after() or (is_custom(active) and capture=='Ambient')) or capture not in ('Ambient','Replay') or load_info.get('fence'):
             emit(dict(type="bench_done",receipt=dict(complete=False,state='failed',problem='Choose an idle compatible Ambient or Replay profile without extra waits.')))
             return
         bench_stop.clear()
@@ -785,7 +855,7 @@ def command(req):
         if loading.is_set() or in_turn.is_set():raise ValueError("Finish the current operation first.")
         if req["mode"]=="Replay" and not supports_after():raise ValueError("Choose a compatible replay preset.")
         if req["mode"] not in ("Ambient","Live","Microscope","Replay") or (req["mode"]!="Ambient" and not compatible()):
-            raise ValueError("Select Inkling, Qwen3.8 or Qwen3-VL first.")
+            raise ValueError("This model or preset does not support attention capture.")
         lane=req.get("scores","reference")
         if lane not in ("reference","serial","split","pipeline","relay"):raise ValueError("Unknown score strategy.")
         from flow import select
@@ -853,7 +923,7 @@ def command(req):
             model_root=root
             model=root / model.name
             draft=root / draft.name
-            profiles.pop("Custom",None)
+            drop_custom()
             profiles.pop("DSpark",None)
             for key,row in list(profiles.items()):
                 profiles[key]=(root / row[0].name,*row[1:])
@@ -861,7 +931,7 @@ def command(req):
                 profiles["DSpark"] = draft_profile()
         if op=="custom":
             custom_profile(path)
-            active = "Custom"
+            active = planner.recommended(custom_options)
         else:
             custom_file.unlink(missing_ok=True)
             choose_default()
@@ -892,6 +962,7 @@ def command(req):
             try:snapshot.forget(decoder)
             except Exception:pass
         sessions.delete(sid)
+        prompts.forget(sid)
         history()
         emit(dict(type="deleted", sid=sid))
     elif op == "trace":
@@ -906,6 +977,8 @@ def command(req):
             raise ValueError("Wait for the current turn before changing permissions.")
         previous=settings.get()["workspace"]
         settings.update(req["values"])
+        if not settings.get()["save_prompts"]:
+            prompts.clear()
         if settings.get()["workspace"]!=previous:
             tools.forget_checkpoint()
             emit(dict(type="undo_done",reset=True))

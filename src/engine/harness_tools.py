@@ -20,7 +20,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-READ_FILE_CHARS = 4000
+READ_FILE_CHARS = 3000       # raised for larger contexts by the turn engine
+READ_FILE_BYTES = 20_000_000
 TOOL_RESULT_CHARS = 3000
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", "dist", "build"}
 
@@ -46,7 +47,8 @@ _I = {"type": "integer"}
 SCHEMAS: Dict[str, Dict[str, Any]] = {
     "read_symbol": _fn("read_symbol","Read an exact Python function, class or Class.method by qualified name in one workspace file. Use read_file for large definitions.",
                        {"path":_S,"symbol":_S},["path","symbol"]),
-    "read_file": _fn("read_file", "Read a text file in the workspace. Optional 1-based start line and line count.",
+    "read_file": _fn("read_file", "Read a text file in the workspace. Optional 1-based start line and line count. "
+                     "If more_lines_after is above 0, call again with start set to next_start before relying on the rest.",
                      {"path": _S, "start": _I, "lines": _I}, ["path"]),
     "list_dir": _fn("list_dir", "List a folder in the workspace ('.' for the root).", {"path": _S}, []),
     "search_files": _fn("search_files", "Find text (case-insensitive) in workspace files. Returns path:line matches.",
@@ -136,6 +138,7 @@ class ToolRunner:
         self.journal={}
         self.journal_key=None
         self.edit_turn=None
+        self.read_chars = READ_FILE_CHARS
         self.downloads_dir = downloads_dir
         self.settings = settings
         self.notes = notes
@@ -292,17 +295,36 @@ class ToolRunner:
         if not p.is_file():
             raise ToolError(f"not a file: {a.get('path')}")
         with p.open("rb") as source:
-            data = source.read(2_000_000)
+            data = source.read(READ_FILE_BYTES + 1)
         if b"\0" in data[:8000]:
             raise ToolError("binary file; not shown")
-        lines = data.decode("utf-8", "replace").splitlines()
+        partial = len(data) > READ_FILE_BYTES
+        lines = data[:READ_FILE_BYTES].decode("utf-8", "replace").splitlines()
         start = max(1, int(a.get("start") or 1))
         count = max(1, min(int(a.get("lines") or 400), 2000))
-        chunk = lines[start - 1:start - 1 + count]
-        text = "\n".join(f"{start + i:>5}  {ln}" for i, ln in enumerate(chunk))
-        more = len(lines) - (start - 1 + len(chunk))
-        return {"path": self._rel(p), "total_lines": len(lines), "content": _cap(text, READ_FILE_CHARS),
-                "more_lines_after": max(0, more)}
+        shown, room = [], self.read_chars
+        # Only whole lines count as read, measured as the JSON the model receives.
+        for number, line in enumerate(lines[start - 1:start - 1 + count], start):
+            row = f"{number:>5}  {line}"
+            size = len(json.dumps(row, ensure_ascii=False))
+            if size > room and shown:
+                break
+            if size > room:
+                while len(json.dumps(row, ensure_ascii=False)) > room:
+                    row = row[:len(row) * 3 // 4]
+                shown.append(row + " [line cut]")
+                break
+            shown.append(row)
+            room -= size
+        end = start - 1 + len(shown)
+        left = max(0, len(lines) - end)
+        result = {"path": self._rel(p), "total_lines": len(lines), "content": "\n".join(shown),
+                  "more_lines_after": left}
+        if left and shown:
+            result["next_start"] = end + 1
+        if partial:
+            result["note"] = "Only the first 20 MB of this file can be read. total_lines covers that part."
+        return result
 
     def _t_list_dir(self, a: Dict[str, Any]) -> Dict[str, Any]:
         p = self._resolve(a.get("path") or ".")

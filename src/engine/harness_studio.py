@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections import Counter, deque
+from planner import performance_cores
 
 class ForecastWindow:
     """Tail only complete paired predictions. Bound the pending line and history."""
@@ -181,19 +182,24 @@ def fingerprint(path,binary,profile,params,gpu,extra_files=()):
     key = ("studio-v4-placement",profile,params,stamps,platform.processor(),os.cpu_count(),gpu,platform.version())
     return hashlib.sha256(repr(key).encode()).hexdigest()
 
-CANDIDATES = {"Reference":(), "6 threads":("-t","6"), "10 threads":("-t","10"), "128 microbatch":("-ub","128")}
+THREADS = performance_cores()
+FEWER, MORE = max(1,THREADS*3//4), THREADS+max(1,THREADS//4)
+CANDIDATES = {"Reference":(), f"{FEWER} threads":("-t",str(FEWER)), f"{MORE} threads":("-t",str(MORE)), "128 microbatch":("-ub","128")}
 CANDIDATES.update({
     '64 microbatch':('-ub','64'), '256 microbatch':('-ub','256'),
     '512 batch':('-b','512'), 'Host misses':('--moe-cache-cpu-share','1.0'),
-    '128 MiB cache':('--moe-cache-mib','128'), 'No draft':('--spec-type','none'),
+    '128 MiB cache':('--moe-cache-mib','128'), 'Double cache':('--moe-cache-mib','x2'), 'No draft':('--spec-type','none'),
     'One more CPU layer':('--n-cpu-moe','+1'),
 })
 
 def permitted(name,active,extra,cpu,device):
-    if not device and name not in ("Reference","6 threads","10 threads"):return False
-    if name in ("128 MiB cache","Host misses"):return active in ("Sprint","Echo") and "--moe-cache-mib" in extra
+    if name.endswith(" threads"):return CANDIDATES[name][1]!=str(THREADS)
+    if not device and name!="Reference":return False
+    if name=="128 MiB cache":return active in ("Sprint","Echo") and "--moe-cache-mib" in extra
+    if name=="Host misses":return active in ("Sprint","Echo","Custom Cache","Custom Echo") and "--moe-cache-mib" in extra
+    if name=="Double cache":return active in ("Custom Cache","Custom Echo") and "--moe-cache-mib" in extra
     if name=="One more CPU layer":return active in ("Sprint","Echo","Standard","Fast") and cpu>0
-    if name=="No draft":return active in ("Standard","Fast","Echo","Rewrite")
+    if name=="No draft":return active in ("Standard","Fast","Echo","Rewrite","Custom Echo")
     if name=="512 batch":return "-b" not in extra
     if name.endswith(" microbatch") and "-ub" in extra:
         return int(name.split()[0])!=int(extra[extra.index("-ub")+1])
@@ -211,6 +217,8 @@ def tune_args(args,name):
                     i=args.index(flag)
                     del args[i:i+2]
             return args
+        if name=="Double cache":
+            value=str(2*int(args[args.index(option)+1]))
         if name=="One more CPU layer":
             value=str(int(args[args.index(option)+1])+1)
         if option in args:

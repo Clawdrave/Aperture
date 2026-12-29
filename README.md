@@ -52,6 +52,7 @@ Aperture is a native Windows app for chatting with local GGUF models. Open the I
 | ![Inspector](https://img.shields.io/badge/Inspector-FF8A5B?style=flat-square&logo=target&logoColor=white) | Step through a reply token by token. See probabilities, attention arcs and the alternatives the model considered. |
 | ![Branching](https://img.shields.io/badge/Branching-FF8A5B?style=flat-square&logo=git&logoColor=white) | Pick a different word and continue from there. Compare the two replies side by side. |
 | ![Expert routes](https://img.shields.io/badge/Expert%20routes-2A9D8F?style=flat-square&logo=nvidia&logoColor=white) | Watch which experts a mixture-of-experts model uses, and find the slowest cache lookups. |
+| ![Automatic setup](https://img.shields.io/badge/Automatic%20setup-2A9D8F?style=flat-square&logo=windows&logoColor=white) | Open a GGUF and Aperture picks its context size, GPU placement and cache from the file and your PC. |
 | ![Edit](https://img.shields.io/badge/Edit-2A9D8F?style=flat-square&logo=speedtest&logoColor=white) | Save checkpoints inside long prompts so that revising a file reprocesses less of it. |
 | ![Bench](https://img.shields.io/badge/Bench-2D6CDF?style=flat-square&logo=databricks&logoColor=white) | Run code, editing, recall and math tests locally, then export the results. |
 | ![Tools](https://img.shields.io/badge/Tools-2D6CDF?style=flat-square&logo=powershell&logoColor=white) | Let a model work in a folder you choose. Tools are off by default, and shell commands always ask first. |
@@ -65,14 +66,14 @@ Aperture is a native Windows app for chatting with local GGUF models. Open the I
 </details>
 
 > [!NOTE]
-> Aperture is a preview. Chat works with any text GGUF that llama.cpp b13145 supports. Attention views, expert routes and the speed profiles need specific models.
+> Aperture is a preview. Chat works with any text GGUF that llama.cpp b13145 supports. Attention views need an NVIDIA GPU and a model with ordinary attention layers. They have been tested on Llama, Qwen3, Gemma 3 and Inkling.
 
 ## Requirements
 
 **To run**
 
 - Windows 10 or 11, x64
-- An NVIDIA GPU with a driver that supports CUDA 12.4. CPU-only use has not been validated for this version.
+- An NVIDIA GPU with a driver that supports CUDA 12.4. CPU-only chat works but has only been tested by turning the GPU off on one PC.
 - A GGUF model, or about 18 GB of free space for the one Aperture can download
 
 **To build**
@@ -106,6 +107,20 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 The first build downloads its pinned dependencies and checks each one by SHA-256. The finished folder is portable, so you can move it anywhere as long as its files stay together.
 
 ## Usage
+
+### Choose how a model runs
+
+Aperture reads each GGUF you open and offers only the options that suit it. Switch between them in the model menu.
+
+| Option | Offered for | What it does |
+|:--|:--|:--|
+| **Auto** | Every model | Places as much as fits on the GPU. Use it as your reference. |
+| **Expert cache** | Mixture-of-experts models larger than your VRAM | Keeps busy experts on the GPU |
+| **Stream** | Mixture-of-experts models that also exceed most of your RAM | Reads experts directly from the SSD |
+| **Echo** | Every model | Drafts from repeated text, such as code edits |
+| **Edit** | Models that can't rewind their state token by token | Keeps checkpoints inside long prompts |
+
+Expert cache or Stream becomes the default when it applies. Every option except Auto can change the wording of a reply.
 
 ### Inspect a reply
 
@@ -235,6 +250,7 @@ Aperture/
 - Inference runs on your PC. The engine reaches the decoder through a local socket file.
 - Aperture downloads a model only when you choose **Download** on the first screen.
 - If you allow shell commands, those commands can use the network.
+- Long chats keep their processed prompt on disk so they reopen without being read again. These files are unencrypted, can reach several gigabytes, and are deleted with the chat. Turn this off in Settings.
 - Chat exports, recordings and backups are unencrypted. Look through them before you share them.
 
 ## Roadmap
@@ -243,9 +259,11 @@ Aperture/
 - [x] Expert routing and cache timing
 - [x] Local benchmarks with exportable results
 - [x] In-prompt checkpoints for faster revisions
+- [x] Automatic settings for any supported GGUF
+- [x] Saved prompts between loads
 - [ ] Installer and clean-machine testing for this version
-- [ ] CPU-only validation
-- [ ] More models in the Inspector
+- [ ] Wider CPU-only testing
+- [ ] More model families in the Inspector
 - [ ] Per-hunk approval for file edits
 - [ ] Longer context tests
 

@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from harness_decoder import Decoder, DecoderError, estimate_tokens
 from harness_docs import extract_text
-from harness_tools import ToolRunner, parse_arguments
+from harness_tools import READ_FILE_CHARS, ToolRunner, parse_arguments
 
 SYSTEM_BASE = (
     "You are Aperture, a helpful assistant that runs entirely on the user's own computer with a local "
@@ -47,7 +47,9 @@ MAX_ATTACHMENTS = 10
 MAX_ATTACHMENT_CHARS = 2_000_000
 MESSAGE_OVERHEAD = 8      # chat-template tokens around each message (role markers, separators)
 SAFETY_MARGIN = 48        # slack for estimation error
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 24
+ROUNDS_SPENT = ("The tool limit for this turn has been reached. Do not call another tool. Answer now with what you have, "
+                "and say what is still unfinished.")
 APPROVAL_TIMEOUT = 300
 
 _INLINE_TOOL = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>")
@@ -489,6 +491,8 @@ class TurnEngine:
                   "recalled": [{"id": r["id"], "subject": r["subject"], "content": r["content"]} for r in recalled]})
 
             schemas = [] if getattr(self.decoder,"prism",False) else self.tools.schemas()
+            # About an eighth of the context per file read, within fixed bounds.
+            self.tools.read_chars = max(READ_FILE_CHARS, min(16000, self.decoder.n_ctx(cfg["context_override"]) * 3 // 8))
             names = [s["function"]["name"] for s in schemas]
             turn_id = uuid.uuid4().hex
             self.tools.edit_turn=(sid,turn_id)
@@ -497,10 +501,15 @@ class TurnEngine:
             rounds = 0
             while True:
                 use_tools = bool(schemas) and rounds < MAX_TOOL_ROUNDS
-                session, live, b = self.ensure_fits(sid, schemas if use_tools else [], emit)
-                messages = [{"role": "system", "content": self.system_prompt(session, names if use_tools else [])}]
+                # Tools stay in the prompt after the last round. Removing them would change its
+                # beginning and force the decoder to read the whole conversation again.
+                session, live, b = self.ensure_fits(sid, schemas, emit)
+                messages = [{"role": "system", "content": self.system_prompt(session, names)}]
                 messages += [self.api_message(m) for m in live]
                 prompt_est = b["fixed"] + b["history"]
+                if schemas and not use_tools:
+                    messages.append({"role": "user", "content": ROUNDS_SPENT})
+                    prompt_est += self.decoder.count_tokens(ROUNDS_SPENT) + MESSAGE_OVERHEAD
                 max_tokens = max(64, min(cfg["max_tokens"], b["n_ctx"] - prompt_est - 16))
                 payload: Dict[str, Any] = {"model": self.model_name() or "local", "messages": messages,
                                            "max_tokens": max_tokens, "temperature": cfg["temperature"]}
@@ -508,9 +517,9 @@ class TurnEngine:
                     payload.update(logprobs=True,top_logprobs=5,cache_prompt=False)
                 elif cfg.get("record_tokens"):
                     payload.update(logprobs=True, top_logprobs=5)
-                if use_tools:
+                if schemas:
                     payload["tools"] = schemas
-                    payload["tool_choice"] = "auto"
+                    payload["tool_choice"] = "auto" if use_tools else "none"
                 emit({"type": "start", "round": rounds, "max_tokens": max_tokens})
                 if getattr(self.decoder,"deferred",False):
                     # Attach provenance to a private copy, never change model inputs.
@@ -540,6 +549,10 @@ class TurnEngine:
                 })
                 totals["completion_tokens"] += last["stats"].get("completion_tokens") or 0
                 totals["seconds"] += last["stats"].get("seconds") or 0
+                # The round that read the most says how long rereading this chat would take.
+                if (last["stats"].get("prompt_tokens_new") or 0) > totals.get("prompt_tokens_read", 0):
+                    totals["prompt_tokens_read"] = last["stats"]["prompt_tokens_new"]
+                    totals["prompt_read_rate"] = last["stats"].get("prompt_per_second")
                 if last["stopped"] or not last["tool_calls"] or not use_tools:
                     break
                 self._run_tools(sid, last["tool_calls"], names, emit, interactive)
@@ -805,7 +818,8 @@ class TurnEngine:
         if advice:
             self.repeat_warnings += 1
             emit(dict(type="status", text=advice, repeat_warning=True))
-        text = prompt_result(result, advice)
+        limit = self.tools.read_chars + 700 if name == "read_file" else 3500
+        text = prompt_result(result, advice, limit)
         tool_meta = {"denied": denied, "args": args, "tool_wall_ms": elapsed_ms}
         msg = self.sessions.add_message(sid, "tool", text, tool_call_id=call["id"], name=name,
                                         tokens=self._count_for_storage(text, tool_meta), meta=tool_meta)

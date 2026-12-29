@@ -160,7 +160,7 @@ partial class Shell {
                 UpdateStatus();break;
             case "config":
                 modelFolder=ev.S("model_folder");
-                cfg=ev.At("settings");models=ev.At("models");enabled=ev.At("tools");schemaChars=(int)ev.N("schema_chars");customName=ev.S("custom");RefreshControls();
+                cfg=ev.At("settings");models=ev.At("models");enabled=ev.At("tools");schemaChars=(int)ev.N("schema_chars");customOptions=ev.Items("custom_options");customName=ev.S("custom");RefreshControls();
                 if(panelType=="Models")Models();
                 if(panelType=="Inspector")Inspector();
                 break;
@@ -189,7 +189,7 @@ partial class Shell {
                 }
                 tuning=false;routes=forecastData=frozenSnapshot=default;orbitPaused=showRaw=simMode=false;
                 expertStats=default;instanceInfo=ev.At("info");selected=ev.S("profile");modelName.Text=ev.S("model");
-                profileLabel.Text=capture!="Ambient"?capture.ToUpperInvariant():selected is "Standard" or "Fast" or "Balanced" or "DSpark" or "Rewrite" or "Echo" or "Sprint" or "Expert" or "Qwen4 Demand" or "Qwen4 Stream" or "Qwen4 Stream+" or "Qwen3-VL Echo" or "Qwen4 Forecast" or "Qwen3.8 Fast" or "Qwen3.8 Edit" or "Qwen3.8 Focus" or "Qwen3.8 MTP" or "Forecast"? selected.Split(' ').Last().ToUpperInvariant():"";
+                profileLabel.Text=capture!="Ambient"?capture.ToUpperInvariant():selected.StartsWith("Custom ")||selected is "Standard" or "Fast" or "Balanced" or "DSpark" or "Rewrite" or "Echo" or "Sprint" or "Expert" or "Qwen4 Demand" or "Qwen4 Stream" or "Qwen4 Stream+" or "Qwen3-VL Echo" or "Qwen4 Forecast" or "Qwen3.8 Fast" or "Qwen3.8 Edit" or "Qwen3.8 Focus" or "Qwen3.8 MTP" or "Forecast"? selected.Split(' ').Last().ToUpperInvariant():"";
                 capacity=(int)(instanceInfo.N("context")>0?instanceInfo.N("context"):ev.N("context"));loading=ev.S("state")=="loading";ready=ev.S("state")=="ready";lastError=ev.S("error");
                 UpdateStatus();if(panelType=="Inspector"&&inspectorMode!="Tokens")Inspector();if(lastError!="")Flash(lastError);break;
             case "cache":

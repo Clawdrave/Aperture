@@ -6,6 +6,7 @@ partial class Shell {
     JsonElement instanceInfo, expertStats;
     JsonElement enabled;
     string customName="";
+    JsonElement[] customOptions=[];
     int schemaChars;
     readonly List<JsonElement> measurements=[];
     readonly List<(string name,double ms)> toolTimes=[];
@@ -110,7 +111,7 @@ partial class Shell {
             var drafts=st.N("draft_n");var hits=st.N("draft_n_accepted");
             double hitsNow=expertStats.N("small_hits");
             double all=hitsNow+expertStats.N("small_misses");
-            if((selected=="Expert"||selected=="Qwen4 Stream"||selected=="Qwen4 Stream+"||selected.EndsWith("Forecast"))&&all>0){
+            if((selected=="Expert"||selected=="Custom Stream"||selected=="Qwen4 Stream"||selected=="Qwen4 Stream+"||selected.EndsWith("Forecast"))&&all>0){
                 Add(Label("EXPERT CACHE"),Metric("Small-batch hits",$"{hitsNow/all:P1}"),Meter(hitsNow/all,Jade),
                     Metric("Uploaded",$"{expertStats.N("uploaded")/1073741824:0.00} GiB"),
                     Metric("CPU fallback",Figure(expertStats,"cpu","N0")),

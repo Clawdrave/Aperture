@@ -62,6 +62,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "record_routes": True,
     "forecast_prefetch": False,
     "speak_replies": False,
+    "save_prompts": True,        # keep slow-to-read prompts on disk between loads
     "pause_visualization_while_generating": True,
 }
 
@@ -72,7 +73,7 @@ _SETTING_TYPES = {
     "parallel_reads": (bool,), "compact_duplicates": (bool,),
     "record_tokens": (bool,),
     "forecast_prefetch": (bool,),
-    "record_routes": (bool,), "workspace": (str,), "speak_replies": (bool,), "pause_visualization_while_generating": (bool,),
+    "record_routes": (bool,), "workspace": (str,), "speak_replies": (bool,), "save_prompts": (bool,), "pause_visualization_while_generating": (bool,),
 }
 
 
