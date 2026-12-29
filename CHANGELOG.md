@@ -14,6 +14,10 @@ First public source layout.
 - Compaction of completed tool exchanges within a long turn
 - Detection of repeated tool output
 
+### Changed
+
+- Original Aperture work is now licensed under Apache 2.0 instead of CC BY-SA 4.0
+
 ### Known limits
 
 - Windows x64 only, with no installer for this version

@@ -19,7 +19,7 @@ VARIANTS = ("stock", "decoder", "predictor", "stream", "stream-plus", "edit", "p
 NOTICE = """Aperture
 THIRD-PARTY NOTICES
 
-The project's CC BY-SA 4.0 license applies only to original Aperture work.
+The project's Apache License 2.0 applies only to original Aperture work.
 Bundled software keeps its own license. No model weights are included.
 
 llama.cpp and ggml b13145, with modifications by Aperture: MIT

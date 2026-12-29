@@ -40,4 +40,4 @@ Don't commit model weights, chats, logs, tokens or local paths. Check screenshot
 
 ## Open a pull request
 
-Explain what changed, why, and how you tested it. By contributing, you agree to license your work under [CC BY-SA 4.0](LICENSE). Changes derived from llama.cpp keep its MIT license.
+Explain what changed, why, and how you tested it. By contributing, you agree to license your work under the [Apache License 2.0](LICENSE). Changes derived from llama.cpp keep its MIT license.

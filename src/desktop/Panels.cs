@@ -105,7 +105,7 @@ partial class Shell {
     void SettingsPage(){
         Add(Label("MODEL LIBRARY"),Para(modelFolder,13),Entry("\uE8B7","Change models folder…",ChooseFolder),
             Label("APERTURE LAB   /   1.4.2 PREVIEW"),Para("© 2026 @Clawdrave",13),
-            Entry("\uE71B","CC BY-SA 4.0  ·  License",()=>Process.Start(new ProcessStartInfo("https://creativecommons.org/licenses/by-sa/4.0/"){UseShellExecute=true})),
+            Entry("\uE71B","Apache 2.0  ·  License",()=>Process.Start(new ProcessStartInfo("https://www.apache.org/licenses/LICENSE-2.0"){UseShellExecute=true})),
             Entry("\uE8A5","Third-party notices",()=>Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"THIRD-PARTY-NOTICES.txt")){UseShellExecute=true})));
         Add(Label("GENERATION"));
         TextBox Field(string name,string k){

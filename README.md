@@ -7,7 +7,7 @@
 **Run language models on your own PC, and see how they choose every word.**
 
 [![Version](https://img.shields.io/badge/version-1.4.2--preview-FF8A5B?style=flat-square)](CHANGELOG.md)
-[![License](https://img.shields.io/badge/license-CC%20BY--SA%204.0-8CEFD0?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache%202.0-8CEFD0?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-2D6CDF?style=flat-square)](#requirements)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=flat-square&logo=dotnet&logoColor=white)](src/desktop)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](src/engine)
@@ -272,7 +272,7 @@ Aperture builds on [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp), 
 
 ## License
 
-Original Aperture work is licensed under [CC BY-SA 4.0](LICENSE). llama.cpp and the GSM8K sample keep their [MIT](src/decoder/LICENSE-llama.cpp) [licenses](src/benchmarks/GSM8K-LICENSE.txt). Each build includes a `THIRD-PARTY-NOTICES.txt` file for the components it bundles.
+Original Aperture work is licensed under the [Apache License 2.0](LICENSE). llama.cpp and the GSM8K sample keep their [MIT](src/decoder/LICENSE-llama.cpp) [licenses](src/benchmarks/GSM8K-LICENSE.txt). Each build includes a `THIRD-PARTY-NOTICES.txt` file for the components it bundles.
 
 ---
 
